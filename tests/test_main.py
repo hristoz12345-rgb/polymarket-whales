@@ -66,8 +66,42 @@ class TradeMaths(unittest.TestCase):
 
     def test_plain_message_has_no_markdown(self):
         msg = main.format_plain_message(main.normalize_trade(dict(TRADE, title="A_b *c*")))
-        self.assertIn("Market: A_b *c*", msg)
+        self.assertIn("Мач: A_b *c*", msg)
         self.assertIn("$500.00", msg)
+
+
+class Filters(unittest.TestCase):
+    def setUp(self):
+        main._sports_cache.clear()
+
+    def test_only_buys_between_the_price_limits(self):
+        for price, wanted in ((0.149, False), (0.15, True), (0.85, True), (0.851, False)):
+            self.assertEqual(main.is_wanted_trade(dict(TRADE, price=price)), wanted, price)
+        self.assertFalse(main.is_wanted_trade(dict(TRADE, side="SELL", price=0.5)))
+
+    def test_sports_is_decided_by_event_tags(self):
+        for slug, tags, wanted in (("a", ["sports", "nba"], True),
+                                   ("b", ["crypto", "bitcoin"], False),
+                                   ("c", ["sports", "politics"], False),
+                                   ("d", ["all"], False)):
+            payload = [{"tags": [{"slug": s} for s in tags]}]
+            with mock.patch.object(main.requests, "get", return_value=fake_response(payload)):
+                self.assertIs(main.is_sports_event(slug), wanted, tags)
+
+    def test_failed_lookup_is_not_cached(self):
+        with mock.patch.object(main.requests, "get", return_value=fake_response([])):
+            self.assertIsNone(main.is_sports_event("x"))
+        self.assertNotIn("x", main._sports_cache)
+
+    def test_message_format(self):
+        t = main.normalize_trade(dict(TRADE, price=0.4, size=2500))
+        self.assertEqual(main.format_plain_message(t).splitlines(), [
+            "🚨 СПОРТЕН КИТ: $1,000.00",
+            "🏆 Мач: Kobe: Ryuki Matsuda vs Fajing Sun",
+            "✅ Залог ЗА: Ryuki Matsuda",
+            "📊 Коефициент: 2.50 (Цена: 0.400)",
+            f"🔗 {t['market_url']}",
+        ])
 
 
 class ApiShape(unittest.TestCase):
@@ -105,8 +139,10 @@ class ApiShape(unittest.TestCase):
         cfg["telegram"].update(bot_token="t", chat_id="c")
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "w.csv")
+            trade = dict(TRADE, price=0.5, size=2000)
             with mock.patch.object(main.requests, "get",
-                                   return_value=fake_response({"data": [TRADE]})), \
+                                   return_value=fake_response({"data": [trade]})), \
+                    mock.patch.object(main, "is_sports_event", return_value=True), \
                     mock.patch.object(main.requests, "post") as post:
                 self.assertEqual(main.run(cfg, export_path=path, once=True), 0)
             post.assert_not_called()
