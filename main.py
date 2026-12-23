@@ -38,6 +38,15 @@ DEFAULT_API_URL = "https://data-api.polymarket.com/v2"
 MAX_FETCH_LIMIT = 1000  # hard limit of the Data API
 USER_AGENT = "polymarket-whales/2.0 (+https://github.com/al1enjesus/polymarket-whales)"
 
+# Gamma API: the Data API does not say what category a trade belongs to.
+EVENTS_URL = "https://gamma-api.polymarket.com/events"
+# Alert filters: only BUY trades on sports events, within this price range.
+MIN_PRICE = 0.15
+MAX_PRICE = 0.85
+SPORTS_TAG = "sports"
+BLOCKED_TAGS = {"crypto", "bitcoin", "ethereum", "politics", "elections",
+                "pop-culture", "weather"}
+
 # Fields every trade must carry. If Polymarket renames one of them we stop
 # with a clear message instead of silently reporting "no whales".
 REQUIRED_TRADE_KEYS = ("condition_id", "side", "size", "price", "timestamp")
@@ -168,6 +177,31 @@ def fetch_recent_trades(api_url: str, min_usd: float, limit: int = 500) -> list:
     return trades
 
 
+_sports_cache: dict = {}  # event_slug -> bool
+
+
+def is_sports_event(event_slug: str):
+    """
+    True/False according to the event's Polymarket tags, or None when the tags
+    could not be loaded (the caller should try again later).
+    """
+    if not event_slug:
+        return False
+    if event_slug in _sports_cache:
+        return _sports_cache[event_slug]
+    try:
+        resp = requests.get(EVENTS_URL, params={"slug": event_slug}, timeout=10,
+                            headers={"User-Agent": USER_AGENT})
+        resp.raise_for_status()
+        tags = {str(tag["slug"]).lower() for tag in resp.json()[0]["tags"]}
+    except (requests.RequestException, ValueError, LookupError, TypeError) as e:
+        logger.warning(f"Could not load the category of {event_slug}: {type(e).__name__}")
+        return None
+    result = SPORTS_TAG in tags and not tags & BLOCKED_TAGS
+    _sports_cache[event_slug] = result
+    return result
+
+
 # ─────────────────────────────────────────────
 # Trade processing
 # ─────────────────────────────────────────────
@@ -177,6 +211,19 @@ def parse_trade_usd_size(trade: dict) -> float:
         return float(trade.get("size", 0)) * float(trade.get("price", 0))
     except (TypeError, ValueError):
         return 0.0
+
+
+def is_wanted_trade(trade: dict) -> bool:
+    """BUY trades priced between MIN_PRICE and MAX_PRICE (both included)."""
+    try:
+        price = float(trade.get("price", 0))
+    except (TypeError, ValueError):
+        return False
+    return str(trade.get("side") or "").upper() == "BUY" and MIN_PRICE <= price <= MAX_PRICE
+
+
+def decimal_odds(price: float) -> float:
+    return round(1 / price, 2) if price > 0 else 0.0
 
 
 def trade_unique_id(trade: dict) -> str:
@@ -279,19 +326,18 @@ def format_terminal_alert(t: dict) -> str:
 
 def format_plain_message(t: dict) -> str:
     """
-    Plain-text alert used for Telegram and Discord. No Markdown on purpose:
-    market titles and trader names contain characters such as '_' and '*'
-    that break Markdown parsing and make the send fail.
+    Alert used for Telegram and Discord, in Bulgarian. No Markdown on purpose:
+    market titles contain characters such as '_' and '*' that break Markdown
+    parsing and make the send fail.
     """
     lines = [
-        f"🐋 WHALE ALERT  {t['timestamp']} UTC",
-        f"Market: {t['market']}",
-        f"Trade: {trade_label(t)}",
-        f"Amount: ${t['amount_usd']:,.2f} ({t['shares']:,.0f} shares @ {t['price']:.3f})",
-        f"Trader: {trader_label(t)}",
+        f"🚨 СПОРТЕН КИТ: ${t['amount_usd']:,.2f}",
+        f"🏆 Мач: {t['market']}",
+        f"✅ Залог ЗА: {t['outcome']}",
+        f"📊 Коефициент: {decimal_odds(t['price']):.2f} (Цена: {t['price']:.3f})",
     ]
     if t["market_url"]:
-        lines.append(t["market_url"])
+        lines.append(f"🔗 {t['market_url']}")
     return "\n".join(lines)
 
 
@@ -450,6 +496,14 @@ def run(config: dict, export_path: str = None, once: bool = False) -> int:
             # filter being ignored after an API change.
             if parse_trade_usd_size(trade) < min_size:
                 continue
+            if not is_wanted_trade(trade):
+                continue
+            sports = is_sports_event(trade.get("event_slug") or "")
+            if sports is None:
+                new_seen.discard(trade_id)  # retry on the next poll
+                continue
+            if not sports:
+                continue
 
             whale_count += 1
             t = normalize_trade(trade)
@@ -470,10 +524,11 @@ def run(config: dict, export_path: str = None, once: bool = False) -> int:
                     send_discord_alert(discord_webhook, message)
 
         if once:
-            print(f"\nShown: the {whale_count} most recent trade(s) of ${min_size:,.0f}+.")
+            print(f"\nShown: {whale_count} sports BUY trade(s) of ${min_size:,.0f}+ "
+                  f"among the {len(trades)} most recent large trades.")
             return 0
 
-        if not first_run and len(trades) >= limit and whale_count >= limit:
+        if not first_run and len(trades) >= limit and not new_seen & seen_ids:
             logger.warning(
                 f"All {limit} fetched trades were new, so some trades between polls "
                 "were probably missed. Raise min_trade_size or fetch_limit, or lower check_interval."

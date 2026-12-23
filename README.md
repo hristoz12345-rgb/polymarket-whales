@@ -1,10 +1,12 @@
 # polymarket-whales
 
-A small Python script that watches the public Polymarket trade feed and reports every trade above a dollar threshold. It prints to the terminal and can forward the same alerts to Telegram and Discord, or append them to a CSV/JSON file.
+A small Python script that watches the public Polymarket trade feed and reports large BUY trades on sports events: at least the dollar threshold, at a price from 0.15 to 0.85. It prints to the terminal and can forward the same alerts to Telegram and Discord, or append them to a CSV/JSON file.
 
 No Polymarket account, API key or wallet is needed. It only reads public data and never places trades.
 
 ## Sample output
+
+The sample below predates the sports, BUY and price filters.
 
 Captured on 16 November 2026 with `python main.py --once --min-size 10000 --limit 4`:
 
@@ -105,7 +107,7 @@ Settings come from `config.yaml`. Environment variables override the file, and a
 
 1. Every `check_interval` seconds the script requests the newest trades of at least `min_trade_size` USD from `GET {api_url}/trades` (the size filter runs on Polymarket's side).
 2. On the first poll it only remembers what is already there, so starting the script does not replay old trades.
-3. On every later poll, each trade it has not seen before is printed, exported if `--export` is set, and sent to Telegram and Discord if they are configured.
+3. On every later poll, each trade it has not seen before that is a BUY, priced from 0.15 to 0.85, on an event Polymarket tags as sports (including esports; looked up in the Gamma API) is printed, exported if `--export` is set, and sent to Telegram and Discord if they are configured.
 4. If a poll fails (network error, HTTP error, unexpected format) it logs the reason and tries again on the next cycle. A failed poll does not cause duplicate alerts.
 
 Telegram setup: create a bot with [@BotFather](https://t.me/BotFather), put its token in `TELEGRAM_BOT_TOKEN`, and put the target chat ID in `TELEGRAM_CHAT_ID` (for a channel, add the bot as an admin). Discord setup: create a webhook in the channel settings and put its URL in `DISCORD_WEBHOOK_URL`. Without either, the script runs in terminal-only mode. Messages are sent as plain text.
@@ -130,10 +132,10 @@ python main.py --once                      # live check against the real API
 
 - Not real time. Polymarket serves this endpoint through a cache that holds each response for up to 5 minutes (`Cache-Control: max-age=300`, measured 16 November 2026), so an alert can arrive several minutes after the trade. Polling more often than every 30 seconds does not help.
 - "Whale" only means a single fill above your threshold. A large order that is split into many small fills is not detected, and nothing here measures whether following large trades is profitable.
-- Many large trades are at prices like 0.999 on markets that are effectively decided. They are reported like any other trade; there is no price filter yet.
+- Telegram and Discord messages are in Bulgarian and include decimal odds (1 / price).
 - If more matching trades happen between two polls than `fetch_limit`, the oldest ones are missed. The script logs a warning when that is likely.
 - State is in memory only. After a restart the script starts fresh and does not report trades that happened while it was down.
-- Open feature requests, not implemented: filter by market category (#2), wallet tagging (#3), per-market cooldown (#4), web dashboard (#6).
+- Open feature requests, not implemented: wallet tagging (#3), per-market cooldown (#4), web dashboard (#6).
 - Polymarket restricts trading in some countries. This tool only reads public data; whether the Data API is reachable from your network is outside its control.
 - The Polymarket API is not versioned for third parties and has changed before (the CLOB `/trades` endpoint used by version 1 of this tool now requires an API key, and Data API v1 was retired). If the format changes again the script stops reporting and logs a "Polymarket API format problem" error instead of silently showing nothing.
 
